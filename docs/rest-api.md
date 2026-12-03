@@ -4,7 +4,7 @@
 
 Base path `/api/v1`; JSON UTF-8. `Id = UUID`, `Instant = RFC3339 timestamp with offset`, `Revision = positive integer`. Date-only calendar values are distinct from instants. Objects expose `id`, `revision`, timestamps and `archived_at` where applicable. Request schemas reject unknown fields. Markdown renders through a safe renderer with raw HTML disabled.
 
-Lists accept `cursor?: string`, `limit?: integer` (default 25, maximum 100), declared filters and stable sorting by `(created_at,id)`. Return `{items: [...], next_cursor: string|null}`. Cursors are opaque and bound to workspace/filter context. Full-text search accepts `q` up to 500 characters and type filters. Material reads use chunk indexes rather than returning entire libraries.
+Lists accept `cursor?: string`, `limit?: integer` (default 25, maximum 100), declared filters and stable sorting by `(created_at,id)` unless a resource specifies a different order. Return `{items: [...], next_cursor: string|null}`. Cursors are opaque and bound to workspace/filter context. Full-text search accepts `q` up to 500 characters and type filters. Material reads use chunk indexes rather than returning entire libraries.
 
 All authenticated state-changing requests require `Idempotency-Key: UUID`. Updates/actions on an existing mutable aggregate also require `If-Match: "<revision>"`; creation does not. MCP equivalents are explicit fields. Missing preconditions return 428; mismatch returns 409. The same key, client and identical canonical payload replay the stored outcome; a different payload returns `idempotency_conflict`. Keys retain outcome references for the life of the workspace. Secret-bearing responses are the exception described in [assignments](assignments.md). OAuth callbacks use single-use state/code validation instead of mutation headers. Calendar sync enqueue and creation of a proposal/job use idempotency keys but do not require an aggregate If-Match; proposal creation explicitly checks expected_submission_revision. Credential disconnect and calendar selection use the connection revision.
 
@@ -18,13 +18,15 @@ Paths below are relative to `/api/v1`; braces denote UUIDs. `GET collection`, `P
 | --- | --- |
 | `/workspace` | GET settings (including read-only `timezone_configured: boolean`); PATCH name/timezone. Supplying timezone marks it configured, including UTC. Owner identity is immutable. |
 | `/students` | CRUD; display_name (1–200 chars), contact?, subject?, level?, goals?, notes?, timezone? (validated IANA, null/omitted uses workspace). Filters: archived. |
-| `/lessons` | CRUD; student_id, title, plan?, notes?, status, material_ids[], starts_at?/ends_at? (offset-aware pair), timezone? (required for timed lessons). Read-only schedule_id/occurrence_date provenance. Filters: student_id/status/schedule_id/archived. Calendar linkage uses the calendar routes. |
+| `/lessons` | CRUD; student_id, title, plan?, notes?, status, material_ids[], starts_at?/ends_at? (offset-aware pair), timezone? (required for timed lessons). Read-only schedule_id/occurrence_date provenance. Filters: student_id/status/schedule_id/archived/day/q. The detail response exposes `status_actions`. Calendar linkage uses the calendar routes. |
 | `/schedules` | CRUD; student_id, title, weekdays[] (unique 0 Monday–6 Sunday), local_start (HH:MM), timezone (IANA), duration_minutes (integer 1–1440), start_date, end_date? (inclusive dates). Filters: student_id/archived. Server-owned generated_through. POST `/{id}/generate` with `{through_date: date}` and current If-Match. |
-| `/tasks` | CRUD; title, description?, due_at?, status, student_id?, lesson_id?. Filters: student_id/status/due_before/archived. |
+| `/tasks` | CRUD; title, description?, due_at?, status, student_id?, lesson_id?. Filters: student_id/status/due_before/archived. The detail response exposes `status_actions`. |
+| `/lesson-options` | GET paginated lesson choices. Filters: context, q, student_id, repeated ids. |
+| `/lessons/{id}/status-action`, `/tasks/{id}/status-action` | POST `{status}` for an available transition. |
 | `/materials` | CRUD metadata; title, description?, tags[], student_ids[], lesson_ids[]. GET `/{id}/versions`; POST `/{id}/versions` multipart upload; GET `/{id}/chunks?artifact_id=&start=&count=`; GET `/{id}/original?version_id=`; POST `/{id}/markdown-corrections` with source_artifact_id and Markdown; POST `/{id}/retry-conversion` with version_id. |
 | `/search` | GET q/types/cursor/limit; returns record metadata, safe excerpt and material artifact/chunk references. |
 | `/homework-templates` | CRUD using HomeworkContent below; GET `/{id}/versions`; POST `/{id}/publish` with student_id, lesson_id?, due_at?, expires_at? and public_attachment_ids[]. Creates assignment and access link. |
-| `/assignments` | GET list/detail; PATCH due_at/status; POST `/{id}/revoke-access`; POST `/{id}/replace-access`; GET `/{id}/submissions`; POST `/{id}/reopen` (tutor-only). No edits to pinned content. |
+| `/assignments` | GET list/detail with `status_actions` on detail; PATCH due_at/status; POST `/{id}/revoke-access`; POST `/{id}/replace-access`; GET `/{id}/submissions`; POST `/{id}/reopen` (tutor-only). No edits to pinned content. |
 | `/submissions/{id}` | GET answers/file metadata/objective result; GET `/files/{file_id}` authorized download; POST `/grade-proposals`; GET `/grade-proposals`. |
 | `/grade-proposals/{id}` | GET/PATCH draft per-question assessment; immutable attempt reference. |
 | `/submissions/{id}/release-grade` | POST tutor-only, proposal_id + expected_proposal_revision, expected_submission_revision, expected_assignment_revision and optional edited assessment. Creates immutable release; If-Match refers to current assignment revision. |
@@ -35,6 +37,16 @@ Paths below are relative to `/api/v1`; braces denote UUIDs. `GET collection`, `P
 | `/calendar/sync` | POST schedules deduplicated sync; GET `/calendar/operations/{id}` shows operation result. |
 | `/jobs/{id}` | GET state, progress and sanitized error; POST `/retry` only for allowed failed job types. |
 | `/history` | GET filters entity_type/entity_id/operation_id; GET `/{revision_id}` before/after; POST `/undo` target_revision_id + expected_current_revision. |
+
+### Workspace lesson views and status actions
+
+Lesson collections sort by `(effective_start, id)` ascending with unscheduled lessons last. `effective_start` is the RFC3339 local lesson start, a Google event start object, or null. Linked lessons use visible, non-deleted cached provider timing. All-day dates sort as midnight in the saved workspace timezone and keep their date-only display. Calendar-derived timing requires `calendar:read`. The `day` filter accepts `all`, `today`, and `tomorrow` and resolves the day against the server clock in the saved workspace timezone. `q` matches case-insensitive terms across lesson title, student name, and teacher-local date. Use ISO dates for unambiguous date searches. Cursors from the earlier creation-order lesson collection must be discarded.
+
+`GET /lesson-options` uses that same ordering and returns `id`, `revision`, `title`, `student_id`, `student_name`, `effective_start`, and local `starts_at`/`ends_at` for pre-filling calendar forms. `context=general` is the default. `context=calendar` also excludes lessons that already have calendar links. Searches exclude archived lessons. Repeated `ids` hydrates up to 100 existing selections per request, including archived or linked lessons in the current workspace. The optional `student_id` filters new choices. All reads require `workspace:read`.
+
+`GET /tasks?view=open` returns active To do and In progress tasks by due instant, with undated tasks last and UUID breaking ties. The view accepts `cursor` and `limit` plus optional `archived=false`.
+
+Lesson, task and assignment details expose `status_actions: [{status, label}]` for the current actor, empty when archived or missing write authority. Planned lessons can be completed or cancelled. Completed and cancelled lessons can return to Planned. To do tasks can be started or completed. In-progress tasks can move back to To do or be completed. Done tasks can reopen to To do. A focused status request requires `workspace:write`, the current aggregate revision, and an idempotency key. An unavailable transition returns `invalid_state`. Assignment status uses the existing PATCH with `assignments:publish`. Closing or reopening an assignment controls whether the student can submit. Existing attempts and private links are preserved.
 
 Lesson linking/unlinking also requires `expected_lesson_revision` and updates the lesson atomically with its calendar link. Local calendar-event writes increment local revision only when applied/observed; accepting a pending command does not pretend Google has changed. Job and operation polling require read authority, not a new mutation.
 

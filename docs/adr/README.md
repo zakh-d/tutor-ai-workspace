@@ -18,3 +18,5 @@ All records below are accepted for the documentation baseline dated 2026-11-14. 
 
 - [ADR-013 — Teacher timezone preference and scheduling usability](013-scheduling-usability.md)
 - [ADR-014 — Application release visibility](014-application-version.md)
+
+- [ADR-015 — API-owned lesson views and workspace actions](015-api-workspace-actions-and-lesson-views.md)

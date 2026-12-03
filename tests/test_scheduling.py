@@ -104,7 +104,7 @@ def test_schedule_mcp_and_openapi_share_the_route_schema():
         }
         assert {'schedules_list', 'schedules_get', 'schedules_update', 'schedules_archive',
                 'schedules_restore', 'calendar_event_get'} <= tools.keys()
-        assert 'schedule_id' in tools['lessons_list'].parameters['properties']
+        assert {'schedule_id', 'day', 'q'} <= tools['lessons_list'].parameters['properties'].keys()
 
     asyncio.run(inspect_tools())
     contract = app.openapi()
@@ -214,7 +214,9 @@ def test_generation_creates_once_and_keeps_moved_and_cancelled_lessons(client):
     assert extra['data']['generated_through'] == '2027-01-11'
     next_lesson, = extra['data']['generated_lessons']
     assert next_lesson['starts_at'] == '2027-01-11T18:00:00Z'
-    assert response(http.get('/api/v1/lessons', params=lesson_filter))['items'] == [moved, cancelled, next_lesson]
+    assert response(http.get('/api/v1/lessons', params=lesson_filter))['items'] == [
+        {**lesson, 'effective_start': lesson['starts_at']} for lesson in (moved, cancelled, next_lesson)
+    ]
 
     # An archived occurrence also reserves its original date permanently.
     response(http.post('/api/v1/lessons/' + lesson_a['id'] + '/archive', headers=headers(2)))
@@ -256,7 +258,9 @@ def test_generation_serializes_concurrent_calls_and_reports_dst_skips(client):
     assert [lesson['starts_at'] for lesson in data['generated_lessons']] == [
         '2027-03-21T01:30:00Z', '2027-04-04T00:30:00Z',
     ]
-    assert response(http.get('/api/v1/lessons', params={'schedule_id': schedule['id']}))['items'] == data['generated_lessons']
+    assert response(http.get('/api/v1/lessons', params={'schedule_id': schedule['id']}))['items'] == [
+        {**lesson, 'effective_start': lesson['starts_at']} for lesson in data['generated_lessons']
+    ]
 
     response(http.post(schedule_path + '/archive', headers=headers(2)))
     assert http.post(schedule_path + '/generate', headers=headers(3), json={'through_date': '2027-04-05'}).status_code == 409
@@ -294,7 +298,11 @@ def test_provider_timing_for_linked_lessons_and_read_permissions(client):
     assert items == [event]
     detail = response(http.get(lesson_path))['data']
     assert detail['calendar_start'] == start and detail['calendar_end'] == end
-    assert response(http.get('/api/v1/lessons'))['items'] == [detail]
+    assert detail['effective_start'] == start
+    assert detail['status_actions'][0] == {'status': 'completed', 'label': 'Mark complete'}
+    assert response(http.get('/api/v1/lessons'))['items'] == [
+        {key: value for key, value in detail.items() if key != 'status_actions'}
+    ]
     assert http.patch(lesson_path, headers=headers(2), json={
         'starts_at': '2027-04-02T17:00:00+02:00', 'ends_at': '2027-04-02T17:50:00+02:00',
         'timezone': 'Europe/Warsaw',

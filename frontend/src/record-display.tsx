@@ -1,5 +1,5 @@
 import type { RecordData } from "./api";
-import { formatStatus } from "./overview-data";
+import { formatStatus, lessonStart } from "./overview-data";
 import { ZonedTime } from "./time-fields";
 import { displayTimeValue, isDateOnly } from "./zoned-time";
 
@@ -23,7 +23,7 @@ export function RecordSummary({ record, studentZone }: { record: RecordData; stu
   ];
   const dateFields: [unknown, string][] = [
     [record.due_at, "Due"],
-    [record.start ?? (record.calendar_event_id ? record.calendar_start : record.starts_at), "Starts"],
+    [record.start ?? lessonStart(record), "Starts"],
     [record.end ?? (record.calendar_event_id ? record.calendar_end : record.ends_at), "Ends"],
     [record.expires_at, "Access expires"],
   ];
