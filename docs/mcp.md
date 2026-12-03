@@ -22,7 +22,7 @@ For families below, each named operation is a separate tool. No unrestricted gen
 | `workspace_search` | q:string, types?:enum[], Page | workspace:read |
 | `students_list`, `students_get` | Page + archived?; or student_id:Id | workspace:read |
 | `students_create`, `students_update`, `students_archive`, `students_restore` | Student fields from REST; update/archive/restore require student_id | workspace:write |
-| `lessons_list`, `lessons_get` | Page + student_id?/status?/schedule_id?; or lesson_id | workspace:read |
+| `lessons_list`, `lessons_get` | Page + student_id?/status?/schedule_id?/day?/q?; or lesson_id | workspace:read |
 | `lessons_create`, `lessons_update`, `lessons_archive`, `lessons_restore` | Lesson fields; existing lesson_id | workspace:write |
 | `schedules_list`, `schedules_get` | Page + student_id?/archived?; or schedule_id | workspace:read |
 | `schedules_create`, `schedules_update`, `schedules_archive`, `schedules_restore` | Schedule fields from REST; existing schedule_id and expected_revision for mutations | workspace:write |
@@ -90,3 +90,5 @@ For a conflict, reread, compare and submit an intentional new mutation with a ne
 MCP acceptance requires one pinned reference client and at least one real external client passing [validation](validation.md). Record versions and limitations during implementation rather than asserting interoperability now.
 
 Native schedules and optional student/lesson timezone fields use the [REST contract](rest-api.md). Generate concrete bounded lessons before preparing them; move/cancel one lesson with `lessons_update`, preserving schedule provenance. Inspect skipped DST dates and never claim they were scheduled. Google-linked timing continues through calendar operations.
+
+`lessons_list` pages by effective start and ID, with unscheduled lessons last. The workspace timezone determines all-day ordering and the Today/Tomorrow filters. Calendar timing requires `calendar:read`. Restart lesson pagination if holding a creation-order cursor. Clients can continue using `lessons_update` and `tasks_update` for status changes. See the [REST contract](rest-api.md).

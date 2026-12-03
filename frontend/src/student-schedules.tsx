@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useState, type FormEvent } from "react";
 import { request, type Page, type RecordData } from "./api";
-import { formatStatus } from "./overview-data";
+import { formatStatus, lessonStart } from "./overview-data";
 import { effectiveStudentTimezone } from "./student-timezones";
 import { RequiredMark, TeacherTimezone, TimeInput, TimezoneField, ZonedTime } from "./time-fields";
 import { isTimeZone, plainDateInZone, shiftDate, wallTimeChoices } from "./zoned-time";
@@ -360,6 +360,6 @@ function Occurrence({ lesson, studentZone, openLesson }: {
   return <div className="schedule-occurrence">
     <button type="button" className="text-button" onClick={() => openLesson(lesson)}>{String(lesson.title)}</button>
     <span className="badge">{formatStatus(lesson.status)}</span>
-    <ZonedTime value={lesson.calendar_event_id ? lesson.calendar_start : lesson.starts_at} studentZone={studentZone} />
+    <ZonedTime value={lessonStart(lesson)} studentZone={studentZone} />
   </div>;
 }

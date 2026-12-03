@@ -89,6 +89,37 @@ def validate_lesson_change(lesson, data):
     ):
         raise DomainError('invalid_state', 'Reschedule this linked lesson through its calendar event.')
 
+STATUS_ACTIONS = {
+    'lessons': {
+        'planned': [('completed', 'Mark complete'), ('cancelled', 'Cancel lesson')],
+        'completed': [('planned', 'Return to planned')],
+        'cancelled': [('planned', 'Return to planned')],
+    },
+    'tasks': {
+        'todo': [('in_progress', 'Start task'), ('done', 'Mark done')],
+        'in_progress': [('done', 'Mark done'), ('todo', 'Move to to do')],
+        'done': [('todo', 'Reopen task')],
+    },
+    'assignments': {
+        'open': [('closed', 'Close assignment')],
+        'closed': [('open', 'Reopen assignment')],
+    },
+}
+
+
+def available_status_actions(record, actor):
+    scope = 'assignments:publish' if record.kind == 'assignments' else 'workspace:write'
+    if record.archived_at or scope not in actor.scopes:
+        return []
+    return [{'status': status, 'label': label}
+            for status, label in STATUS_ACTIONS.get(record.kind, {}).get(record.data.get('status'), [])]
+
+
+def validate_status_action(record, actor, target):
+    require(any(action['status'] == target for action in available_status_actions(record, actor)),
+            'invalid_state', 'This status action is unavailable.')
+
+
 def mutate(db,wid,actor,kind,key,body,rid=None,revision=None,action='save'):
     actor.permit('workspace:write')
     op,replay=begin(db,wid,actor,key,f'{kind}:{rid}:{action}',body,revision)
@@ -105,6 +136,9 @@ def mutate(db,wid,actor,kind,key,body,rid=None,revision=None,action='save'):
             if kind=='schedules' and data.get('generated_through'):
                 require(data['student_id']==r.data['student_id'],'invalid_state',
                         'A schedule with generated history belongs to its original student.')
+        elif action=='status':
+            validate_status_action(r, actor, body['status'])
+            data['status'] = body['status']
         elif action=='archive': r.archived_at=now()
         elif action=='restore': r.archived_at=None
         r.revision+=1; r.updated_at=now()
@@ -112,7 +146,7 @@ def mutate(db,wid,actor,kind,key,body,rid=None,revision=None,action='save'):
         data=validated(kind,body)
         if kind=='schedules': data['generated_through']=None
         r=Record(id=uid(),workspace_id=wid,kind=kind,data=data,revision=1,created_at=now(),updated_at=now()); db.add(r)
-    if kind!='schedules' or action!='archive': validate_refs(db,wid,kind,data)
+    if action != 'status' and (kind!='schedules' or action!='archive'): validate_refs(db,wid,kind,data)
     r.data=data
     audit(db,actor,op,r,before)
     return finish(op,r)

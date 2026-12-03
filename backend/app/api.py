@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
+from typing import Annotated, Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends, Request, Response, UploadFile, File, Form
+from fastapi import APIRouter, Depends, Request, Response, UploadFile, File, Form, Query
 from sqlalchemy import select, update
 from .db import Session, Workspace, Record, Revision, Access, Job, now
 from .auth import authenticate
@@ -8,6 +9,8 @@ from .config import settings
 from .errors import require, DomainError
 from . import schemas as S
 from .scheduling import generate_schedule
+from .lesson_queries import lesson_page, open_task_page
+from pydantic import BaseModel
 from .service import *
 
 router=APIRouter(prefix='/api/v1')
@@ -91,17 +94,55 @@ def project_lesson_calendar(db, workspace_id, actor, lessons):
             lesson.update(calendar_start=event.get('start'), calendar_end=event.get('end'))
 
 
+@router.get('/lesson-options')
+def lesson_options(
+    purpose: Annotated[Literal['general', 'calendar'], Query(alias='context')] = 'general',
+    q: str = '',
+    student_id: UUID | None = None,
+    ids: Annotated[list[UUID] | None, Query()] = None,
+    cursor: str | None = None,
+    limit: int = 25,
+    ctx=Depends(context),
+):
+    db, workspace, actor = ctx
+    actor.permit('workspace:read')
+    require(ids is None or len(ids) <= 100, 'validation_error', 'Select at most 100 IDs per request.')
+    filters = {'q': q}
+    if student_id is not None and ids is None:
+        filters['student_id'] = str(student_id)
+    return lesson_page(db, workspace, actor, limit, cursor, filters, picker=purpose,
+                       ids=sorted({str(item) for item in ids}) if ids is not None else None)
+
+
+class StatusAction(BaseModel, extra='forbid'):
+    status: str
+
+
+@router.post('/{kind}/{record_id}/status-action')
+def status_action(kind: Literal['lessons', 'tasks'], record_id: UUID, body: StatusAction,
+                  request: Request, ctx=Depends(context)):
+    db, workspace, actor = ctx
+    key, revision = headers(request)
+    return mutate(db, workspace.id, actor, kind, key, body.model_dump(), str(record_id), revision, 'status')
+
+
 def register_crud(kind,schema):
     def collection(request:Request,cursor:str|None=None,limit:int=25,ctx=Depends(context)):
         db,w,a=ctx; a.permit('workspace:read')
         filters={k:v for k,v in request.query_params.items() if k not in ('cursor','limit')}
         if 'archived' in filters: filters['archived']=filters['archived'].lower()=='true'
-        page=list_records(db,w.id,kind,limit,cursor,**filters)
-        if kind=='lessons': project_lesson_calendar(db,w.id,a,page['items'])
-        return page
+        if kind == 'lessons':
+            return lesson_page(db, w, a, limit, cursor, filters)
+        if kind == 'tasks' and 'view' in filters:
+            require(filters.pop('view') == 'open', 'validation_error', 'Invalid task view.')
+            return open_task_page(db, w.id, limit, cursor, filters.pop('archived', False), filters)
+        return list_records(db,w.id,kind,limit,cursor,**filters)
     def detail(record_id:UUID,ctx=Depends(context)):
-        db,w,a=ctx;a.permit('workspace:read');data=serialize(get(db,w.id,kind,str(record_id)))
-        if kind=='lessons': project_lesson_calendar(db,w.id,a,[data])
+        db,w,a=ctx;a.permit('workspace:read');record=get(db,w.id,kind,str(record_id));data=serialize(record)
+        if kind in ('lessons', 'tasks'): data['status_actions'] = available_status_actions(record, a)
+        if kind == 'lessons':
+            project_lesson_calendar(db, w.id, a, [data])
+            data['effective_start'] = data.get('calendar_start' if data.get('calendar_event_id') else 'starts_at')
         return {'data':data}
     def create(body:schema,request:Request,ctx=Depends(context)):
         db,w,a=ctx;key,_=headers(request); return mutate(db,w.id,a,kind,key,body.model_dump(mode='json'))
@@ -125,7 +166,7 @@ def assignment_list(cursor:str|None=None,limit:int=25,student_id:UUID|None=None,
     db,w,a=ctx;a.permit('workspace:read');return list_records(db,w.id,'assignments',limit,cursor,student_id=student_id)
 @router.get('/assignments/{assignment_id}')
 def assignment_get(assignment_id:UUID,ctx=Depends(context)):
-    db,w,a=ctx;a.permit('workspace:read');r=get(db,w.id,'assignments',str(assignment_id));return {'data':{**serialize(r),'content':content_for(db,r)}}
+    db,w,a=ctx;a.permit('workspace:read');r=get(db,w.id,'assignments',str(assignment_id));return {'data':{**serialize(r),'content':content_for(db,r),'status_actions':available_status_actions(r,a)}}
 @router.post('/homework-templates/{template_id}/publish',status_code=201)
 def assignment_publish(template_id:UUID,body:S.Publish,request:Request,ctx=Depends(context)):
     db,w,a=ctx;key,rev=headers(request);return publish(db,w.id,a,str(template_id),key,rev,body.model_dump(mode='json'))
@@ -135,7 +176,10 @@ def assignment_patch(assignment_id:UUID,body:S.AssignmentPatch,request:Request,c
     op,replay=begin(db,w.id,a,key,f'assignment:{assignment_id}',payload,rev)
     if replay:return replay
     r=get(db,w.id,'assignments',str(assignment_id),True);expected(r,rev);before=snapshot(r)
-    require(payload.get('status','open') is not None);r.data={**r.data,**payload};r.revision+=1;r.updated_at=now();audit(db,a,op,r,before);return finish(op,r)
+    require(payload.get('status','open') is not None)
+    if 'status' in payload and payload['status'] != r.data.get('status'):
+        validate_status_action(r, a, payload['status'])
+    r.data={**r.data,**payload};r.revision+=1;r.updated_at=now();audit(db,a,op,r,before);return finish(op,r)
 
 def change_access(aid,request,ctx,replace,body=None):
     db,w,a=ctx;a.permit('assignments:publish');key,rev=headers(request)

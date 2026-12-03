@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PreviewPanel, WorkspaceTimezoneSettings } from "./App";
-import { overviewPreviewLimit, previewRecords, selectLessonPlans } from "./overview-data";
+import { PreviewPanel, StatusActions, WorkspaceTimezoneSettings } from "./App";
+import { overviewPreviewLimit, previewRecords } from "./overview-data";
 import type { RecordData } from "./api";
 
 vi.mock("./auth", () => ({ initializeAuth: vi.fn(), keycloak: {}, authRedirectUri: "/" }));
@@ -25,10 +25,9 @@ it("renders all nonempty lesson rows when no limit is supplied", () => {
 });
 
 it("renders only the same bounded subset used for student lookups", () => {
-  const sorted = selectLessonPlans(rows, "All", new Date("2026-11-23T12:00Z"), "UTC");
-  const visible = previewRecords(sorted, overviewPreviewLimit);
+  const visible = previewRecords(rows, overviewPreviewLimit);
   expect(visible).toHaveLength(5);
-  expect(visible[0].id).toBe("lesson-28");
+  expect(visible[0].id).toBe("lesson-0");
   expect(new Set(visible.map(record => record.student_id)).size).toBe(5);
   const markup = render(overviewPreviewLimit);
   expect(markup.match(/<li>/g)).toHaveLength(visible.length);
@@ -49,4 +48,14 @@ it("disables an unchanged timezone only when the preference is already configure
     id: "workspace", revision: 2, timezone: "UTC", timezone_configured: true,
   }} saveWorkspace={() => {}} />);
   expect(markup).toContain('<button type="submit" disabled="">Save timezone</button>');
+});
+
+it("renders only the API-provided actions in API order", () => {
+  const record = { id: "lesson", revision: 1, status: "planned", status_actions: [
+    { status: "cancelled", label: "Cancel lesson" }, { status: "completed", label: "Mark complete" },
+  ] };
+  const markup = renderToStaticMarkup(<StatusActions record={record} busy onAction={() => {}} />);
+  expect(markup.indexOf("Cancel lesson")).toBeLessThan(markup.indexOf("Mark complete"));
+  expect(markup.match(/disabled/g)).toHaveLength(2);
+  expect(renderToStaticMarkup(<StatusActions record={{ ...record, status_actions: [] }} busy={false} onAction={() => {}} />)).toBe("");
 });

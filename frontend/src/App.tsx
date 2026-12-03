@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import {
   BookOpen,
   Users,
@@ -21,7 +21,7 @@ import {
 import { request, type RecordData, type Page } from "./api";
 import { initializeAuth, keycloak, authRedirectUri } from "./auth";
 import { canEditAssignment, firstUnansweredQuestion, requireAssignmentIdentity, requiresAnswer } from "./public-assignment";
-import { describeDue, formatStatus, lessonDays, lessonStart, loadLessonPlans, loadOpenTasks, overviewPreviewLimit, previewRecords, selectLessonPlans, type LessonDay } from "./overview-data";
+import { describeDue, formatStatus, lessonDays, lessonStart, loadLessonPlans, loadOpenTasks, overviewPreviewLimit, previewRecords, type LessonDay } from "./overview-data";
 import { RecordSummary, ContentPreview, SubmissionAnswers, readableValue } from "./record-display";
 import { SourceEditor } from "./source-editor";
 import { DateTimeField, RequiredMark, TeacherTimezone, TimezoneField, ZonedTime } from "./time-fields";
@@ -29,6 +29,7 @@ import { displayTimeValue, endTimeError, isDateOnly, isTimeZone, resolveDateTime
 import { effectiveStudentTimezone, useStudentTimezones } from "./student-timezones";
 import { StudentSchedules } from "./student-schedules";
 import { readSection, sectionHref, type WorkspaceSection } from "./workspace-navigation";
+import { fetchSelectedLessons, LessonPicker } from "./lesson-picker";
 import { loadWorkspace } from "./workspace-timezone";
 import { VersionBadge } from "./version-badge";
 
@@ -79,13 +80,12 @@ const routes: Record<string, string> = {
 };
 const fields: Record<string, string[]> = {
   Students: ["display_name", "timezone", "contact", "subject", "level", "goals", "notes"],
-  Lessons: ["title", "student_id", "plan", "notes", "status", "material_ids"],
+  Lessons: ["title", "student_id", "plan", "notes", "material_ids"],
   Materials: ["title", "description", "tags", "student_ids", "lesson_ids"],
   Tasks: [
     "title",
     "description",
     "due_at",
-    "status",
     "student_id",
     "lesson_id",
   ],
@@ -114,12 +114,10 @@ const initial = (section: string) =>
     : section === "Flashcards"
       ? { cards: [{ term: "", definition: "" }], source_refs: [] }
       : section === "Lessons"
-        ? { status: "planned", material_ids: [] }
-        : section === "Tasks"
-          ? { status: "todo" }
-          : section === "Materials"
-            ? { tags: [], student_ids: [], lesson_ids: [] }
-            : {};
+        ? { material_ids: [] }
+        : section === "Materials"
+          ? { tags: [], student_ids: [], lesson_ids: [] }
+          : {};
 export function App() {
   const publicId = location.pathname.match(/^\/a\/([^/]+)$/)?.[1];
   return publicId ? <PublicAssignment id={publicId} /> : <Workspace />;
@@ -292,13 +290,14 @@ function Workspace() {
 
 function usePreview(fetchPage: () => Promise<Page>) {
   type State = { page: Page } | { error: string };
-  const [state, setState] = useState<State>();
+  const [result, setState] = useState<{ source: typeof fetchPage; state: State }>();
+  const state = result?.source === fetchPage ? result.state : undefined;
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     fetchPage()
-      .then((page) => { if (active) setState({ page }); })
-      .catch((error: Error) => { if (active) setState({ error: error.message }); });
+      .then((page) => { if (active) setState({ source: fetchPage, state: { page } }); })
+      .catch((error: Error) => { if (active) setState({ source: fetchPage, state: { error: error.message } }); });
     return () => { active = false; };
   }, [fetchPage, attempt]);
   return {
@@ -314,14 +313,13 @@ function Overview({ navigate, follow }: {
   navigate: Navigate;
   follow: (event: MouseEvent<HTMLAnchorElement>, section: WorkspaceSection) => void;
 }) {
-  const lessons = usePreview(loadLessonPlans);
-  const tasks = usePreview(loadOpenTasks);
   const [day, setDay] = useState<LessonDay>("All");
+  const fetchLessons = useCallback(() => loadLessonPlans(day), [day]);
+  const lessons = usePreview(fetchLessons);
+  const tasks = usePreview(loadOpenTasks);
   const teacherZone = useContext(TeacherTimezone);
   const now = new Date();
-  const lessonPage = lessons.state && "page" in lessons.state ? {
-    page: { ...lessons.state.page, items: selectLessonPlans(lessons.state.page.items, day, now, teacherZone) },
-  } : lessons.state;
+  const lessonPage = lessons.state;
   const students = useStudentTimezones([
     ...(lessonPage && "page" in lessonPage ? previewRecords(lessonPage.page.items, overviewPreviewLimit) : []),
     ...(tasks.state && "page" in tasks.state ? previewRecords(tasks.state.page.items, overviewPreviewLimit) : []),
@@ -467,6 +465,18 @@ function recordTitle(record: Record<string, unknown>, fallback = "Record details
   return text(record.display_name ?? record.title ?? (record.content as { title?: string } | undefined)?.title) || fallback;
 }
 
+type StatusAction = { status: string; label: string };
+
+export function StatusActions({ record, busy, onAction }: {
+  record: RecordData; busy: boolean; onAction: (action: StatusAction) => void;
+}) {
+  const actions = (record.status_actions ?? []) as StatusAction[];
+  return actions.length > 0 && <div className="record-primary-actions">
+    {actions.map((action, index) => <button key={action.status} type="button" disabled={busy}
+      className={index === 0 ? undefined : "secondary"} onClick={() => onAction(action)}>{action.label}</button>)}
+  </div>;
+}
+
 function Resource({ section, intent, navigate }: { section: WorkspaceSection; intent?: ResourceIntent; navigate: Navigate }) {
   const [rows, setRows] = useState<RecordData[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -482,6 +492,7 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
   const [detail, setDetail] = useState<RecordData | null>(intent?.type === "detail" ? intent.record : null);
   const [selected, setSelected] = useState<RecordData | null>(null);
   const [detailError, setDetailError] = useState("");
+  const [statusRefreshNeeded, setStatusRefreshNeeded] = useState(false);
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [actionError, setActionError] = useState("");
   const [mutating, setMutating] = useState(false);
@@ -524,6 +535,10 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
       } else if (fields[section]) {
         params.set("archived", String(archived));
       }
+      if (section === "Lessons" || section === "Tasks") {
+        if (filter) params.set("status", filter);
+        if (section === "Lessons" && query.trim()) params.set("q", query.trim());
+      }
       if (section === "Calendar") {
         params.set("start", calendarRange.current.start);
         params.set("end", calendarRange.current.end);
@@ -542,9 +557,15 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
     }
   }
   useEffect(() => {
-    void load();
-    return () => { loadSequence.current += 1; };
-  }, [archived, materialSearch]);
+    if (section === "Lessons") {
+      setRows([]);
+      setCursor(null);
+      setLoadError(undefined);
+      setLoading(true);
+    }
+    const timer = window.setTimeout(() => void load(), section === "Lessons" && query ? 200 : 0);
+    return () => { clearTimeout(timer); loadSequence.current += 1; };
+  }, [archived, materialSearch, filter, section === "Lessons" ? query : ""]);
   useEffect(() => {
     if (!detail) return;
     if (!fields[section] && section !== "Assignments") {
@@ -553,7 +574,13 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
     }
     let active = true;
     request<{ data: RecordData }>("/" + route + "/" + detail.id)
-      .then((response) => { if (active) setSelected(response.data); })
+      .then((response) => {
+        if (active) {
+          setSelected(response.data);
+          setDetailError("");
+          setStatusRefreshNeeded(false);
+        }
+      })
       .catch((error: Error) => { if (active) setDetailError(error.message); });
     return () => { active = false; };
   }, [detail, detailAttempt, route, section]);
@@ -564,6 +591,7 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
     setSelected(null);
     setDetailError("");
     setActionError("");
+    setStatusRefreshNeeded(false);
     requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-dialog-focus]")?.focus());
   }
   function addRecord() {
@@ -612,13 +640,31 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
     }
   }
 
-  const localQuery = materialSearch ? "" : query.trim().toLowerCase();
+  async function changeStatus(record: RecordData, action: StatusAction) {
+    setActionError("");
+    setMutating(true);
+    try {
+      const assignment = section === "Assignments";
+      const base = `/${route}/${record.id}`;
+      await request(assignment ? base : `${base}/status-action`, {
+        method: assignment ? "PATCH" : "POST", revision: record.revision, body: { status: action.status },
+      });
+      setStatusRefreshNeeded(true);
+      setDetailAttempt(current => current + 1);
+      void load();
+    } catch (error) {
+      setActionError((error as Error).message);
+    } finally {
+      setMutating(false);
+    }
+  }
+
+  const localQuery = materialSearch || section === "Lessons" ? "" : query.trim().toLowerCase();
   const visible = rows.filter(
     (record) =>
-      (!localQuery || JSON.stringify(record).toLowerCase().includes(localQuery)) &&
-      (!filter || record.status === filter),
+      (!localQuery || JSON.stringify(record).toLowerCase().includes(localQuery)),
   );
-  const filtered = Boolean(localQuery || filter || materialSearch);
+  const filtered = Boolean(query.trim() || filter || materialSearch);
   const selectedName = editor
     ? `${editor.id ? "Edit" : "New"} ${recordName}`
     : recordTitle(selected ?? detail ?? {}, section === "Activity" ? "Revision detail" : "Record details");
@@ -751,6 +797,17 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
               saved={() => { setResult(`${section === "Tasks" ? "To-do" : label(recordName ?? "Record")} saved.`); closeDialog(); void load(); }} />
           ) : selected ? (
             <div className="detail">
+              <StatusActions record={selected} busy={mutating || statusRefreshNeeded}
+                onAction={action => void changeStatus(selected, action)} />
+              {statusRefreshNeeded && (detailError ? <div>
+                <p role="alert" className="error">Status saved. Couldn’t refresh details. {detailError}</p>
+                <button className="secondary" type="button" onClick={() => {
+                  setDetailError("");
+                  setDetailAttempt(current => current + 1);
+                }}>Retry</button>
+              </div> : <p role="status">Status saved. Refreshing details…</p>)}
+              {actionError && <p role="alert" className="error">{actionError}</p>}
+              {mutating && <p role="status">Saving changes…</p>}
               <RecordSummary record={section === "Students" ? {
                 ...selected, timezone: selected.timezone ?? `${teacherZone} (teacher timezone)`,
               } : selected} studentZone={studentProfiles.timezone(selected)} />
@@ -758,36 +815,7 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
                 <LinkedCalendarEvent id={text(selected.calendar_event_id)} navigate={navigate} />}
               <RelatedRecords record={selected} navigate={navigate} />
               <ContentPreview record={selected} />
-              {actionError && <p role="alert" className="error">{actionError}</p>}
-              {mutating && <p role="status">Saving changes…</p>}
-              <fieldset className="detail-actions" disabled={mutating}>
-              {fields[section] && (
-                <>
-                  <button type="button"
-                    onClick={() => {
-                      setEditor(selected);
-                      setSelected(null);
-                    }}
-                  >
-                    Edit record
-                  </button>
-                  <button type="button"
-                    className="secondary"
-                    onClick={() => {
-                      if (!selected.archived_at && !confirm(section === "Students"
-                        ? "Archive this student? Existing assignments and access links stay active until you revoke them."
-                        : `Archive this ${recordName}?`)) return;
-                      void mutate(
-                        `/${route}/${selected.id}/${selected.archived_at ? "restore" : "archive"}`,
-                        {},
-                        selected.revision,
-                      );
-                    }}
-                  >
-                    {selected.archived_at ? "Restore" : "Archive"}
-                  </button>
-                </>
-              )}
+              <fieldset className="detail-actions" disabled={mutating || statusRefreshNeeded}>
               {section === "Students" && <StudentSchedules student={selected} openLesson={lesson => navigate("Lessons", { type: "detail", record: lesson })} />}
               {section === "Students" && <StudentProgress student={selected} navigate={navigate} />}
               {section === "Materials" && <MaterialTools material={selected} />}{" "}
@@ -859,7 +887,7 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
                     }
                   }}
                 >
-                  Download TSV
+                  Export TSV
                 </button>
               )}
               {section === "Activity" && (
@@ -880,6 +908,26 @@ function Resource({ section, intent, navigate }: { section: WorkspaceSection; in
                   Restore previous state
                 </button>
               )}
+              {fields[section] && <div className="actions">
+                <button type="button" className="secondary" onClick={() => { setEditor(selected); setSelected(null); }}>
+                  {section === "Students" ? "Edit student profile" : section === "Homework" ? "Edit homework template" : `Edit ${recordName}`}
+                </button>
+                <button type="button"
+                  className="secondary"
+                  onClick={() => {
+                    if (!selected.archived_at && !confirm(section === "Students"
+                      ? "Archive this student? Existing assignments and access links stay active until you revoke them."
+                      : `Archive this ${recordName}?`)) return;
+                    void mutate(
+                      `/${route}/${selected.id}/${selected.archived_at ? "restore" : "archive"}`,
+                      {},
+                      selected.revision,
+                    );
+                  }}
+                >
+                  {selected.archived_at ? "Restore" : "Archive"}
+                </button>
+              </div>}
               </fieldset>
 
             </div>
@@ -927,6 +975,7 @@ function Publish({
   onPublish: (b: unknown) => void;
 }) {
   const [student, setStudent] = useState(""),
+    [lessonIds, setLessonIds] = useState<string[]>([]),
     [due, setDue] = useState(""),
     [error, setError] = useState("");
   const teacherZone = useContext(TeacherTimezone);
@@ -941,6 +990,7 @@ function Publish({
         try {
           onPublish({
             student_id: student,
+            lesson_id: lessonIds[0],
             due_at: resolveDateTime(due, teacherZone),
             public_attachment_ids: [],
           });
@@ -949,19 +999,20 @@ function Publish({
         }
       }}
     >
-      <h3>Send to a student</h3>
+      <h3>Publish assignment</h3>
       <label>
         <span>Student<RequiredMark /></span>
         <ReferenceInput
           route="students"
           value={student}
-          change={setStudent}
+          change={id => { setStudent(id); setLessonIds([]); }}
           required
         />
       </label>
+      <LessonPicker label="Lesson (optional)" studentId={student} value={lessonIds} onChange={setLessonIds} />
       <DateTimeField label="Due date (optional)" value={due} onChange={setDue} studentZone={studentZone} />
       {error && <p className="error" role="alert">{error}</p>}
-      <button type="submit">Send & get private link</button>
+      <button type="submit">Publish & get private link</button>
       <small>
         A private copy of “{text(template.title)}” will be shared with this student.
       </small>
@@ -1033,7 +1084,7 @@ function Editor({
           payload.ends_at = ends;
           payload.timezone = starts ? lessonZone : null;
         }
-        if (existing.schedule_id && !starts) throw new Error("Recurring lessons need a start and end. You can cancel this lesson using its status.");
+        if (existing.schedule_id && !starts) throw new Error("Recurring lessons need a start and end. Use Cancel lesson on the lesson details to cancel an occurrence.");
       }
       await request(
         "/" + routes[section] + (existing.id ? "/" + existing.id : ""),
@@ -1067,34 +1118,36 @@ function Editor({
           if (field === "tags") return <label key={field}>Tags<input value={Array.isArray(val) ? val.join(", ") : text(val)} onChange={event => setDraft({ ...draft, tags: event.target.value.split(",").map(tag => tag.trim()).filter(Boolean) })} /><small>Separate tags with commas.</small></label>;
           if (field === "source_refs") return <SourceEditor key={field} value={Array.isArray(val) ? val : []} change={value => setDraft({ ...draft, source_refs: value })} />;
           if(field==='contact')return <label key={field}>Contact email<input type="email" value={(val as {email?:string}|null)?.email??''} onChange={e=>setDraft({...draft,contact:e.target.value?{email:e.target.value}:null})}/></label>;
-          if (["student_id", "lesson_id"].includes(field))
+          if (field === "lesson_id" || field === "lesson_ids") {
+            const ids = field === "lesson_ids" ? (val as string[] | undefined) ?? [] : val ? [String(val)] : [];
+            return <LessonPicker key={field} label={field === "lesson_ids" ? "Lessons" : "Lesson"}
+              value={ids} studentId={section === "Tasks" ? text(draft.student_id) : undefined}
+              multiple={field === "lesson_ids"} onChange={next => setDraft({
+                ...draft, [field]: field === "lesson_ids" ? next : next[0] ?? null,
+              })} />;
+          }
+          if (field === "student_id")
             return (
               <label key={field}>
-                <span>{field === "student_id" ? "Student" : "Lesson"}
-                  {section === "Lessons" && field === "student_id" && !existing.schedule_id && <RequiredMark />}
+                <span>Student
+                  {section === "Lessons" && !existing.schedule_id && <RequiredMark />}
                 </span>
-                {section === "Lessons" && field === "student_id" && existing.schedule_id ?
+                {section === "Lessons" && existing.schedule_id ?
                   <span>{text(student?.display_name) || "Original student"}</span> :
                   <ReferenceInput
-                    route={field === "student_id" ? "students" : "lessons"}
+                    route="students"
                     value={text(val)}
                     change={(v) => setDraft({ ...draft, [field]: v })}
-                    required={section === "Lessons" && field === "student_id"}
+                    required={section === "Lessons"}
                   /> }
               </label>
             );
-          if (["student_ids", "lesson_ids", "material_ids"].includes(field))
+          if (field === "student_ids" || field === "material_ids")
             return (
               <label key={field}>
-                {field === "student_ids" ? "Students" : field === "lesson_ids" ? "Lessons" : "Materials"}
+                {field === "student_ids" ? "Students" : "Materials"}
                 <ReferenceMultiple
-                  route={
-                    field === "student_ids"
-                      ? "students"
-                      : field === "lesson_ids"
-                        ? "lessons"
-                        : "materials"
-                  }
+                  route={field === "student_ids" ? "students" : "materials"}
                   value={Array.isArray(val) ? (val as string[]) : []}
                   change={(v) => setDraft({ ...draft, [field]: v })}
                 />
@@ -1119,23 +1172,7 @@ function Editor({
           return (
             <label key={field}>
               <span>{label(field)}{["title", "display_name"].includes(field) && <RequiredMark />}</span>
-              {field === "status" ? (
-                <select
-                  value={text(
-                    val ?? (section === "Tasks" ? "todo" : "planned"),
-                  )}
-                  onChange={(e) =>
-                    setDraft({ ...draft, [field]: e.target.value })
-                  }
-                >
-                  {(section === "Tasks"
-                    ? ["todo", "in_progress", "done"]
-                    : ["planned", "completed", "cancelled"]
-                  ).map((v) => (
-                    <option key={v} value={v}>{formatStatus(v)}</option>
-                  ))}
-                </select>
-              ) : [
+              {[
                   "description",
                   "plan",
                   "notes",
@@ -2199,7 +2236,7 @@ function AssignmentReview({
           Reopen submission
         </button>
       </div>
-      <h3>Submissions</h3>
+      <h3>Review submissions</h3>
       {!attempts.length && <p>No submissions yet.</p>}
       {attempts.map((a) => (
         <button type="button" className="secondary" key={a.id} onClick={() => select(a)}>
@@ -2312,6 +2349,7 @@ function CalendarEditor({ refresh }: { refresh: () => void }) {
             const f = new FormData(e.currentTarget);
             try {
               setError("");
+              if (!f.get("lesson_id")) throw new Error("Choose a lesson.");
               const r = await request<{ operation_id: string }>(
                 "/calendar/events",
                 {
@@ -2530,6 +2568,7 @@ function CalendarTools({ event, studentZone, refresh }: {
         const f = new FormData(e.currentTarget);
         setError("");
         try {
+          if (!f.get("lesson_id")) throw new Error("Choose a lesson.");
           await request(`/calendar/events/${event.id}/link`, {
             method: "POST",
             revision: event.revision,
@@ -2741,7 +2780,7 @@ function StudentProgress({ student, navigate }: { student: RecordData; navigate:
       const page = await request<Page>(`/${routes[kind]}?student_id=${student.id}`);
       return page.items.map(record => ({ kind, record }));
     })).then(results => {
-      if (active) setRecords(results.flat().sort((a, b) => text(b.record.created_at).localeCompare(text(a.record.created_at))));
+      if (active) setRecords(results.flat());
     }).catch(error => {
       if (active) setError(error.message);
     }).finally(() => {
@@ -2755,16 +2794,21 @@ function StudentProgress({ student, navigate }: { student: RecordData; navigate:
       {error && <p className="error" role="alert">{error}</p>}
       {loading && <p role="status">Loading learning history…</p>}
       {!loading && !error && !records.length && <p>No linked lessons or assignments yet.</p>}
-      {records.map(({ kind, record }) => {
+      {(["Lessons", "Assignments"] as const).map(kind => {
+        const items = records.filter(row => row.kind === kind);
+        if (!items.length) return null;
         const assignment = kind === "Assignments";
-        const name = assignment ? "Sent homework" : "Lesson";
-        return <div className="question-editor" key={record.id}>
-          <span className="badge">{name}</span>
-          <h3><button type="button" className="text-button" onClick={() => navigate(kind, { type: "detail", record })}>{recordTitle(record, name)}</button></h3>
-          <p>{formatStatus(record.status)}</p>
-          <ZonedTime value={assignment ? record.due_at : lessonStart(record)} studentZone={studentZone} />
-          {record.release_id != null && <span className="badge">Results released</span>}
-        </div>;
+        return <section key={kind}>
+          <h4>{assignment ? "Sent homework" : "Lessons"}</h4>
+          {items.map(({ record }) => <div className="question-editor" key={record.id}>
+            <button type="button" className="text-button" onClick={() => navigate(kind, { type: "detail", record })}>
+              {recordTitle(record, assignment ? "Assignment" : "Lesson")}
+            </button>
+            <p>{formatStatus(record.status)}</p>
+            <ZonedTime value={assignment ? record.due_at : lessonStart(record)} studentZone={studentZone} />
+            {record.release_id != null && <span className="badge">Results released</span>}
+          </div>)}
+        </section>;
       })}
     </section>
   );
@@ -2777,34 +2821,27 @@ function RelatedRecords({record, navigate}: {record: RecordData; navigate: Navig
     setError(""); setLinks([]);
     const related: {section: WorkspaceSection; id: string}[] = [];
     if (record.student_id) related.push({section: "Students", id: String(record.student_id)});
-    if (record.lesson_id) related.push({section: "Lessons", id: String(record.lesson_id)});
-    for (const [field, section] of [["material_ids", "Materials"], ["student_ids", "Students"], ["lesson_ids", "Lessons"]] as const) {
+    const lessonIds = [...new Set([...(record.lesson_id ? [String(record.lesson_id)] : []), ...((record.lesson_ids ?? []) as string[])])];
+    for (const [field, section] of [["material_ids", "Materials"], ["student_ids", "Students"]] as const) {
       if (Array.isArray(record[field])) for (const id of record[field] as string[]) related.push({section, id});
     }
-    Promise.all(related.map(async ({section, id}) => ({section, record: (await request<{data: RecordData}>(`/${routes[section]}/${id}`)).data}))).then(rows => {if(active) setLinks(rows);}).catch(() => {if(active) setError("Some linked records could not be loaded.");});
+    Promise.all([
+      Promise.all(related.map(async ({section, id}) => ({section, record: (await request<{data: RecordData}>(`/${routes[section]}/${id}`)).data}))),
+      fetchSelectedLessons(lessonIds).then(rows => rows.map(lesson => ({section: "Lessons" as const, record: lesson}))),
+    ]).then(groups => {if(active) setLinks(groups.flat());}).catch(() => {if(active) setError("Some linked records could not be loaded.");});
     return () => {active = false;};
-  }, [record.id]);
+  }, [record.id, record.revision]);
   return links.length || error ? <section className="related-records"><h3>Linked records</h3>{links.map(link => <button type="button" className="text-button" key={link.record.id} onClick={() => navigate(link.section, {type: "detail", record: link.record})}>{recordTitle(link.record)} <small>({displaySection(link.section)})</small></button>)}{error && <p role="status">{error}</p>}</section> : null;
 }
 function LessonFields({ revisionName, change }: { revisionName: string; change?: (lesson?: RecordData) => void }) {
-  const [lessons, setLessons] = useState<RecordData[]>([]);
-  const [selected, setSelected] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => {
-    request<Page>("/lessons?limit=100").then(page => setLessons(page.items)).catch(error => setError(error.message));
-  }, []);
-  const lesson = lessons.find(lesson => lesson.id === selected);
+  const [lesson, setLesson] = useState<RecordData>();
   return <>
-    <label><span>Lesson<RequiredMark /></span>
-      <select name="lesson_id" required value={selected} onChange={event => {
-        setSelected(event.target.value);
-        change?.(lessons.find(lesson => lesson.id === event.target.value));
-      }}>
-        <option value="">Choose a lesson</option>
-        {lessons.map(lesson => <option key={lesson.id} value={lesson.id}>{recordTitle(lesson)}</option>)}
-      </select>
-    </label>
+    <LessonPicker label="Lesson" calendar required value={lesson ? [lesson.id] : []} onChange={(ids, option) => {
+      const selected = ids.length ? option : undefined;
+      setLesson(selected);
+      change?.(selected);
+    }} />
+    <input type="hidden" name="lesson_id" value={lesson?.id ?? ""} />
     <input type="hidden" name={revisionName} value={lesson?.revision ?? ""} />
-    {error && <p role="alert" className="error">{error}</p>}
   </>;
 }

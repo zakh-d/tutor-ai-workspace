@@ -45,7 +45,7 @@ def register(name,endpoint,description,mutation=False):
         filters={'archived':bool|None}
         if name in ('lessons_list','schedules_list','tasks_list','materials_list'):filters['student_id']=UUID|None
         if name in ('lessons_list','tasks_list'):filters['status']=str|None
-        if name=='lessons_list':filters['schedule_id']=UUID|None
+        if name=='lessons_list':filters.update(schedule_id=UUID|None, day=str|None, q=str|None)
         if name=='tasks_list':filters['due_before']=str|None
         if name=='materials_list':filters['lesson_id']=UUID|None
     for p in original.parameters.values():
