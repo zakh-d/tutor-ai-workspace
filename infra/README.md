@@ -42,6 +42,8 @@ docker compose exec -T postgres pg_dump -U postgres -d tutor -Fc > backups/tutor
 
 Before restoring, stop app/worker, restore into a fresh isolated deployment, restore corresponding object data and keys, then verify every referenced object version and application health before switching traffic. Never run `docker compose down -v` against a deployment whose data must survive. Backup restoration and object completeness have not yet been exercised here.
 
+Kubernetes migration Jobs can run `python -m app.wait_for_migration_database` from the Tutor image before `python -m app.migrate`. The waiter checks the migrator URL password encoding and uses a bounded retry for a read-only connection with the Job's `DATABASE_URL`.
+
 Before schema upgrades, stop workers, back up data, build the new image, run `docker compose run --rm migrate`, then restart app/worker. PostgreSQL and MinIO are persistent named volumes. Inspect worker failures with `docker compose logs worker`; application jobs hold durable queue state. Check `/health/ready` for DB/S3 readiness separately from Keycloak discovery and Google authorization. Real Google credentials and consent are required for calendar testing.
 
 Pinned image versions are recorded in Compose/Dockerfile. They are candidate versions until the live checks below pass; upgrade security review and compatibility testing remain operator responsibilities. Official Keycloak references: [containers](https://www.keycloak.org/server/containers), [reverse proxy](https://www.keycloak.org/server/reverseproxy).
