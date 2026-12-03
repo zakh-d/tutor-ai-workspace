@@ -10,9 +10,7 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 SHA = 'a' * 40
 DIGEST = 'sha256:' + 'b' * 64
-ENV = {'GITHUB_SHA': SHA, 'GITHUB_REPOSITORY': 'Owner/App',
-       'VITE_KEYCLOAK_URL': 'https://auth.zahk.tech',
-       'VITE_KEYCLOAK_REALM': 'tutor', 'VITE_KEYCLOAK_CLIENT_ID': 'tutor-web'}
+ENV = {'GITHUB_SHA': SHA, 'GITHUB_REPOSITORY': 'Owner/App'}
 
 
 class PublishTests(unittest.TestCase):
@@ -45,7 +43,6 @@ class PublishTests(unittest.TestCase):
         self.assertLess(build, tag)
         self.assertIn('APP_VERSION=v0.1.0', calls[build])
         self.assertIn(('git', 'push', 'origin', 'refs/tags/v0.1.0'), calls)
-        self.assertIn(f'VITE_KEYCLOAK_URL={ENV["VITE_KEYCLOAK_URL"]}', calls[build])
 
     def test_retry_after_image_push_reuses_digest(self):
         calls, command = self.scenario()

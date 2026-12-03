@@ -20,12 +20,9 @@ If a job fails after publishing the semantic image but before pushing its Git ta
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| VITE_KEYCLOAK_URL | https://auth.zahk.tech | Public identity URL compiled into the frontend |
-| VITE_KEYCLOAK_REALM | tutor | Realm to create on shared Keycloak |
-| VITE_KEYCLOAK_CLIENT_ID | tutor-web | Public PKCE browser client |
 | IMAGE_PLATFORMS | linux/amd64 | Docker build target; confirm cluster architecture |
 
-Defaults are ready for the inspected homelab Keycloak host. These variables are public build settings, never secrets. Final app hostname is not baked into the frontend: login callbacks derive from its current origin. Register that exact origin, root trailing slash, `/auth/callback` and logout callback in Keycloak. Configure public backend URLs, issuer, audiences, database, bucket and secrets at runtime in homelab.
+Configure `KEYCLOAK_ISSUER`, `TUTOR_CLIENT_ID`, the API and MCP audiences, and the public application URL at deployment time. The image serves the runtime browser identity settings through `GET /public/v1/auth-config`. Register each environment's exact origin, root trailing slash, `/auth/callback` and logout callback in Keycloak.
 
 The default GitHub runner supports amd64 builds. ARM64 requires a suitable builder/emulation; this workflow does not install privileged emulation automatically. Changing build settings requires a new commit: reruns reuse the already-published commit image. Do not delete/retarget existing release tags or overwrite semantic/SHA image tags.
 
@@ -44,10 +41,7 @@ python -m unittest discover -s infra/release -p 'test_*.py' -v
 npm test --prefix frontend
 npm run build --prefix frontend
 docker compose --env-file .env.example config --quiet
-docker build --build-arg VITE_KEYCLOAK_URL=https://auth.zahk.tech \
-  --build-arg VITE_KEYCLOAK_REALM=tutor \
-  --build-arg VITE_KEYCLOAK_CLIENT_ID=tutor-web \
-  -t tutor-workspace-app:release-check .
+docker build -t tutor-workspace-app:release-check .
 ```
 
 CI also runs actionlint 1.7.7, pinned by container digest, as a non-mutating workflow syntax/shell check. CI runs the regression tests alongside the existing PostgreSQL migration/backend tests, frontend tests/build and Compose validation. Mocked release commands test failure ordering and retry logic, not actual GitHub/GHCR compatibility. First-push publishing is a remaining acceptance gate. See the [deployment plan](../../docs/kubernetes-deployment-plan.md) for realm, MinIO, PostgreSQL, ingress, migrations and restore work owned by homelab. Traefik replaces Caddy in Kubernetes; the image serves HTTP on port 8000 and contains no Caddy server.

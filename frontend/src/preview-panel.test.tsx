@@ -4,7 +4,7 @@ import { PreviewPanel, StatusActions, WorkspaceTimezoneSettings } from "./App";
 import { overviewPreviewLimit, previewRecords } from "./overview-data";
 import type { RecordData } from "./api";
 
-vi.mock("./auth", () => ({ initializeAuth: vi.fn(), keycloak: {}, authRedirectUri: "/" }));
+vi.mock("./auth", () => ({ initializeAuth: vi.fn(), getAccessToken: vi.fn(), authRedirectUri: "/" }));
 
 const rows: RecordData[] = Array.from({ length: 30 }, (_, index) => ({
   id: `lesson-${index}`, revision: 1, student_id: `student-${index}`,

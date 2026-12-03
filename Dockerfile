@@ -6,10 +6,6 @@ WORKDIR /src/frontend
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
-ARG VITE_KEYCLOAK_URL=https://auth.localhost
-ARG VITE_KEYCLOAK_REALM=tutor
-ARG VITE_KEYCLOAK_CLIENT_ID=tutor-web
-ENV VITE_KEYCLOAK_URL=$VITE_KEYCLOAK_URL VITE_KEYCLOAK_REALM=$VITE_KEYCLOAK_REALM VITE_KEYCLOAK_CLIENT_ID=$VITE_KEYCLOAK_CLIENT_ID
 RUN npm run build
 
 FROM python:3.12.10-slim-bookworm
