@@ -20,3 +20,4 @@ All records below are accepted for the documentation baseline dated 2026-11-14. 
 - [ADR-014 — Application release visibility](014-application-version.md)
 
 - [ADR-015 — API-owned lesson views and workspace actions](015-api-workspace-actions-and-lesson-views.md)
+- [ADR-016 — Runtime browser identity configuration](016-runtime-browser-identity.md)

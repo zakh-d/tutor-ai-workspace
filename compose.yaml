@@ -7,7 +7,7 @@ x-app-environment: &app-environment
   MCP_AUDIENCE: ${MCP_AUDIENCE:-https://app.localhost/mcp}
   CORS_ORIGINS: ${PUBLIC_BASE_URL:-https://app.localhost}
   GOOGLE_REDIRECT_URI: ${PUBLIC_BASE_URL:-https://app.localhost}/api/v1/calendar/connection/callback
-  TUTOR_CLIENT_ID: tutor-web
+  TUTOR_CLIENT_ID: ${TUTOR_CLIENT_ID:-tutor-web}
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://app.localhost}
   S3_ENDPOINT: http://minio:9000
   S3_ACCESS_KEY: ${S3_ACCESS_KEY:-tutor-app}
@@ -86,10 +86,6 @@ services:
     image: tutor-workspace-app:local
     build:
       context: .
-      args:
-        VITE_KEYCLOAK_URL: ${KEYCLOAK_URL:-https://auth.localhost}
-        VITE_KEYCLOAK_REALM: tutor
-        VITE_KEYCLOAK_CLIENT_ID: tutor-web
     environment:
       <<: *app-environment
       DATABASE_URL: postgresql+psycopg://app_migrator:${MIGRATION_DB_PASSWORD:?set MIGRATION_DB_PASSWORD}@postgres:5432/tutor

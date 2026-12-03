@@ -1,47 +1,60 @@
-import { afterEach, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ init: vi.fn().mockResolvedValue(false) }));
-vi.mock("keycloak-js", () => ({ default: class { init = mocks.init; } }));
-afterEach(() => vi.unstubAllGlobals());
-it("uses the exact registered root callback including its trailing slash", async () => {
-  vi.stubGlobal("location", { origin: "https://app.localhost" });
-  const { authRedirectUri, initializeAuth } = await import("./auth");
-  expect(authRedirectUri).toBe("https://app.localhost/");
-  await initializeAuth();
-  expect(mocks.init).toHaveBeenCalledWith(expect.objectContaining({ redirectUri: authRedirectUri, pkceMethod: "S256", onLoad: "check-sso" }));
-});
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-it("checks the existing Keycloak session with the same exact callback when resuming", async () => {
+const mocks = vi.hoisted(() => ({ config: vi.fn(), init: vi.fn() }));
+vi.mock("keycloak-js", () => ({
+  default: class {
+    constructor(config: unknown) { mocks.config(config); }
+    init = mocks.init;
+  },
+}));
+
+beforeEach(() => {
   vi.resetModules();
-  vi.stubGlobal("location", { origin: "https://app.localhost" });
-  const { authRedirectUri, initializeAuth } = await import("./auth");
-  await initializeAuth();
-  expect(mocks.init).toHaveBeenLastCalledWith(expect.objectContaining({
-    redirectUri: authRedirectUri,
-    onLoad: "check-sso",
+  vi.clearAllMocks();
+  vi.stubGlobal("location", { origin: "https://dev-tutor.zahk.tech" });
+  mocks.init.mockResolvedValue(false);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  ["https://auth.zahk.tech/realms/tutor", "https://auth.zahk.tech", "tutor-web"],
+  ["https://auth.zahk.tech/sso/realms/tutor", "https://auth.zahk.tech/sso", "tutor-staging-web"],
+])("uses the runtime issuer %s and client ID for PKCE and session checks", async (issuer, url, clientId) => {
+  const fetchConfig = vi.fn().mockResolvedValue(Response.json({ issuer, client_id: clientId }));
+  vi.stubGlobal("fetch", fetchConfig);
+  const { initializeAuth } = await import("./auth");
+
+  await expect(initializeAuth()).resolves.toMatchObject({ authenticated: false });
+  expect(fetchConfig).toHaveBeenCalledWith("/public/v1/auth-config", { cache: "no-store" });
+  expect(mocks.config).toHaveBeenCalledWith({ url, realm: "tutor", clientId });
+  expect(mocks.init).toHaveBeenCalledWith(expect.objectContaining({
+    redirectUri: "https://dev-tutor.zahk.tech/",
     pkceMethod: "S256",
+    onLoad: "check-sso",
   }));
 });
 
-it("shares initialization across concurrent callers", async () => {
-  vi.resetModules();
-  mocks.init.mockClear();
-  vi.stubGlobal("location", { origin: "https://app.localhost" });
+it("shares the config fetch and initialization across concurrent callers", async () => {
+  const fetchConfig = vi.fn().mockResolvedValue(Response.json({
+    issuer: "http://localhost:8081/realms/tutor", client_id: "tutor-web",
+  }));
+  vi.stubGlobal("fetch", fetchConfig);
   const { initializeAuth } = await import("./auth");
-  await Promise.all([initializeAuth(), initializeAuth()]);
+
+  expect(initializeAuth()).toBe(initializeAuth());
+  await initializeAuth();
+  expect(fetchConfig).toHaveBeenCalledTimes(1);
   expect(mocks.init).toHaveBeenCalledTimes(1);
 });
 
-it("uses the deployment Keycloak build configuration with a same-origin callback", async () => {
-  vi.resetModules();
-  vi.stubEnv("VITE_KEYCLOAK_URL", "https://auth.zahk.tech");
-  vi.stubEnv("VITE_KEYCLOAK_REALM", "tutor");
-  vi.stubEnv("VITE_KEYCLOAK_CLIENT_ID", "tutor-web");
-  vi.stubGlobal("location", { origin: "https://tutor.zahk.tech" });
-  try {
-    const { authConfig, authRedirectUri } = await import("./auth");
-    expect(authConfig).toEqual({ url: "https://auth.zahk.tech", realm: "tutor", clientId: "tutor-web" });
-    expect(authRedirectUri).toBe("https://tutor.zahk.tech/");
-  } finally {
-    vi.unstubAllEnvs();
-  }
+it.each([
+  new Response(null, { status: 503 }),
+  Response.json({ issuer: "https://auth.zahk.tech/realms/tutor" }),
+  Response.json({ issuer: "https://auth.zahk.tech", client_id: "tutor-web" }),
+])("does not initialize Keycloak when runtime config is unavailable or invalid", async (response) => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+  const { initializeAuth } = await import("./auth");
+
+  await expect(initializeAuth()).rejects.toThrow();
+  expect(mocks.config).not.toHaveBeenCalled();
 });

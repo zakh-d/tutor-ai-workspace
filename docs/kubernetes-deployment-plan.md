@@ -13,7 +13,7 @@ Assessment date: 2026-11-21. This is a proposed implementation plan, not an exec
 | Shared object storage | No MinIO resources found in the homelab repository. This does not establish absence from the live cluster. |
 | Secrets | Existing workloads reference manually supplied Kubernetes Secrets. No configured SOPS decryption workflow was found. Generated Flux CRDs mentioning SOPS are not an enabled secrets workflow. |
 | Image automation | Flux includes standard controllers; no image reflector/automation controller Deployments were found. RBAC references to their names do not establish installation. |
-| App image | Root Dockerfile packages React and Python together; app, worker and migrations can use one digest. Vite Keycloak settings are build arguments, currently defaulting to local auth. |
+| App image | Root Dockerfile packages React and Python together; app, worker and migrations can use one digest. Browser Keycloak settings come from the backend’s runtime configuration. |
 | CI | `.github/workflows/checks.yml` runs tests, PostgreSQL migrations, frontend build and Compose validation on pushes/PRs. It does not publish images or create Git tags. |
 | Local access | `kubectl config current-context` returned `minikube`. No k3s API calls were made. `git remote -v` returned no app remotes; confirm GitHub repository before enabling publishing. |
 
@@ -31,7 +31,7 @@ Implemented by [ADR-011](adr/011-container-release-pipeline.md) and [ADR-012](ad
 
 1. Confirm GitHub remote, package visibility, protected-branch/tag rules and node CPU architectures. Proposed image name: `ghcr.io/zakh-d/ai-tutor-workspace-codex`, subject to the actual repository name.
 2. Extend CI so publishing runs only for `push` to `main`, after all existing checks succeed for that exact commit. PRs run checks without registry/tag write permissions. Pin new actions to reviewed commit SHAs.
-3. Build the existing Dockerfile with `VITE_KEYCLOAK_URL=https://auth.zahk.tech`, `VITE_KEYCLOAK_REALM=tutor`, and `VITE_KEYCLOAK_CLIENT_ID=tutor-web`. Include only required node platforms; verify multi-architecture dependency builds before claiming support. Changing these values requires another build until runtime frontend configuration exists.
+3. Build the Dockerfile once and deploy the same digest across environments. Set `KEYCLOAK_ISSUER` and `TUTOR_CLIENT_ID` in each workload’s environment. Include only required node platforms.
 4. Authenticate to GHCR with `GITHUB_TOKEN` and job-scoped `packages: write`; allow `contents: write` only where required for Git tags. Publish an immutable full-commit tag `sha-<40-character commit>`, record the returned digest, and retain it alongside the semantic release image tag. Deploy by digest.
 5. Automatically allocate matching semantic image/Git tags, starting at `v0.1.0`, with subsequent major/minor/patch bumps from commit messages as specified in ADR-012. Publish and verify the semantic image before creating its annotated Git tag. Reruns reuse the existing source version and never force-update release tags. Serialize publication; keep tag pushes excluded from publishing triggers.
 6. Record source commit, image digest and build URL together. Public GHCR simplifies cluster pulls; private images require a namespace-local pull secret with package-read access. GitHub's publishing token is not a persistent cluster pull credential.

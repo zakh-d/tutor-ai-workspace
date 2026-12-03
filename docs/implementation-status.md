@@ -2,6 +2,10 @@
 
 Implementation is in progress; this is not a production-ready release claim. Two gpt-6.1-sol agents resumed backend/frontend work; the coordinator handles infrastructure and integration after this environment rejected a third child at its thread limit.
 
+## Runtime browser identity configuration
+
+The workspace loads public issuer and client settings before initializing Keycloak. The app builds one image for all environments. Regression tests cover runtime values, missing configuration, concurrent initialization and callback behavior. The full Keycloak browser flow still requires a deployed environment.
+
 ## Evidence so far
 
 - Python imports and generated OpenAPI succeed (70 paths at this checkpoint).

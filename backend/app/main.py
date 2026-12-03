@@ -41,6 +41,11 @@ async def security_headers(request:Request,call_next):
 def version() -> dict[str, str]:
     return {'version': settings().app_version}
 
+@app.get('/public/v1/auth-config')
+async def browser_auth_config() -> dict[str, str]:
+    config = settings()
+    return {'issuer': config.keycloak_issuer, 'client_id': config.tutor_client_id}
+
 @app.get('/health/live')
 def live():return {'status':'ok'}
 @app.get('/health/ready')

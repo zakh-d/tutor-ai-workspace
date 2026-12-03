@@ -10,6 +10,10 @@ All authenticated state-changing requests require `Idempotency-Key: UUID`. Updat
 
 Success: 200 read/update/action; 201 create; 202 asynchronous operation with `{operation_id, job_id, status}`. Changes return `{data, operation_id, revision}`. Failures use `{error: {code, message, retryable, details}, request_id}` without stack traces or sensitive values. Additional recovery codes are undo_not_supported (409), no_extractable_text/text_unavailable (422) and link_unavailable (a successful replay flag, not an HTTP error). Codes map to HTTP: unauthenticated 401; forbidden 403; not_found 404; revision_conflict/idempotency_conflict/invalid_state/external_conflict 409; precondition_required 428; validation_error 422; payload_too_large 413; rate_limited 429; provider_unavailable 503. Retry-After accompanies transient throttling. A timeout is not proof of failure; replay with the same key.
 
+## Public browser sign-in configuration
+
+`GET /public/v1/auth-config` returns `{issuer: string, client_id: string}` without authentication and with `Cache-Control: no-store`. The two fields come from the backend's `KEYCLOAK_ISSUER` and `TUTOR_CLIENT_ID` runtime settings. The workspace loads this before starting the Keycloak authorization-code flow. Public assignment routes do not need it.
+
 ## Resource routes
 
 Paths below are relative to `/api/v1`; braces denote UUIDs. `GET collection`, `POST collection`, `GET /{id}`, `PATCH /{id}`, `POST /{id}/archive` and `POST /{id}/restore` are the standard lifecycle routes where marked CRUD. Archive/restore increments revision; DELETE is not exposed.

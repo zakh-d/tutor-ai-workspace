@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { request, type RecordData, type Page } from "./api";
-import { initializeAuth, keycloak, authRedirectUri } from "./auth";
+import { initializeAuth, getAccessToken, authRedirectUri } from "./auth";
 import { canEditAssignment, firstUnansweredQuestion, requireAssignmentIdentity, requiresAnswer } from "./public-assignment";
 import { describeDue, formatStatus, lessonDays, lessonStart, loadLessonPlans, loadOpenTasks, overviewPreviewLimit, previewRecords, type LessonDay } from "./overview-data";
 import { RecordSummary, ContentPreview, SubmissionAnswers, readableValue } from "./record-display";
@@ -123,7 +123,8 @@ export function App() {
   return publicId ? <PublicAssignment id={publicId} /> : <Workspace />;
 }
 function Workspace() {
-  const [auth, setAuth] = useState<boolean | null>(null);
+  const [authSession, setAuthSession] = useState<Awaited<ReturnType<typeof initializeAuth>>>();
+  const auth = authSession?.authenticated ?? null;
   const [authError, setAuthError] = useState("");
   const [workspace, setWorkspace] = useState<RecordData>();
   const [workspaceError, setWorkspaceError] = useState("");
@@ -144,7 +145,7 @@ function Workspace() {
       sessionStorage.setItem(authSectionKey, sectionHref(directSection));
     }
     initializeAuth()
-      .then((signedIn) => {
+      .then((session) => {
         const pendingHref = sessionStorage.getItem(authSectionKey);
         sessionStorage.removeItem(authSectionKey);
         if (isCallback && pendingHref) {
@@ -152,7 +153,7 @@ function Workspace() {
           history.replaceState(history.state, "", sectionHref(restored));
           setNavigation({ section: restored });
         }
-        setAuth(signedIn);
+        setAuthSession(session);
       })
       .catch((e) => setAuthError(e.message));
   }, []);
@@ -190,11 +191,11 @@ function Workspace() {
   }
   function signIn() {
     sessionStorage.setItem(authSectionKey, sectionHref(section));
-    keycloak.login({ redirectUri: authRedirectUri }).catch((e) => setAuthError(e.message));
+    authSession?.client.login({ redirectUri: authRedirectUri }).catch((e) => setAuthError(e.message));
   }
   function signOut() {
     sessionStorage.removeItem(authSectionKey);
-    void keycloak.logout({ redirectUri: authRedirectUri });
+    void authSession?.client.logout({ redirectUri: authRedirectUri });
   }
 
   if (!auth) return (
@@ -254,7 +255,7 @@ function Workspace() {
           </nav>
           <div className="rail-account">
             <VersionBadge />
-            <strong>{keycloak.tokenParsed?.preferred_username ?? "Tutor"}</strong>
+            <strong>{authSession?.client.tokenParsed?.preferred_username ?? "Tutor"}</strong>
             <button type="button" className="text-button" onClick={signOut}>
               <LogOut size={17} aria-hidden="true" />Sign out
             </button>
@@ -1220,9 +1221,9 @@ function Editor({
   );
 }
 async function download(path: string, name: string) {
-  await keycloak.updateToken(30);
+  const token = await getAccessToken();
   const response = await fetch(path, {
-    headers: { Authorization: `Bearer ${keycloak.token}` },
+    headers: { Authorization: `Bearer ${token}` },
   });
   if (!response.ok) throw new Error("Download unavailable");
   const url = URL.createObjectURL(await response.blob());
