@@ -16,6 +16,10 @@ Validation: uv run pytest; frontend npm run build and its tests; docker compose 
 5. Use the deterministic gates below before declaring completion. Record exact commands, results, failures, skips, and missing prerequisites; never describe a skipped or unexecuted gate as passed.
 6. Review the final diff, then commit the completed changes with a concise message describing the result. Stage explicit task-owned paths only; exclude secrets, generated artifacts, and unrelated changes. Do not amend or rewrite history unless requested. If checks fail or prerequisites block them, fix what is possible and report the remaining limitation with any checkpoint commit. If Git writes are unavailable, report the blocker instead of claiming a commit. Do not push unless requested.
 
+## Branches and merging
+
+Never make changes directly on `main`. Do every change on a separate branch (for example `feat/...`, `fix/...`, `docs/...`, `chore/...`) created from an up-to-date `main`, and commit there. Changes reach `main` only through a pull request; never merge or push to `main` locally. If you find yourself on `main`, create a branch before editing or committing.
+
 ## Commit messages and release versions
 
 Use Conventional Commit subjects: `type(optional-scope): description`. Commit messages determine automatic image and Git release tags on successful pushes to `main`:
