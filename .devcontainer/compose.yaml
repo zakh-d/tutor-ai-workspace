@@ -1,0 +1,28 @@
+name: tutor-devcontainer
+services:
+  dev:
+    image: mcr.microsoft.com/devcontainers/python:3.12-bookworm
+    command: sleep infinity
+    volumes:
+      - ..:/workspaces/tutor-ai-workspace:cached
+    environment:
+      DATABASE_URL: postgresql+psycopg://tutor:test-only@postgres:5432/tutor
+      PYTHONPATH: backend
+      UV_LINK_MODE: copy
+    depends_on:
+      postgres: {condition: service_healthy}
+  postgres:
+    image: postgres:17.4-bookworm
+    environment:
+      POSTGRES_DB: tutor
+      POSTGRES_USER: tutor
+      POSTGRES_PASSWORD: test-only
+    volumes:
+      - devcontainer-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U tutor -d tutor]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+volumes:
+  devcontainer-postgres:
