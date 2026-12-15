@@ -12,6 +12,8 @@ First release: `v0.1.0`. Subsequent releases inspect all commits since the highe
 - `type!:`, `type(scope)!:`, or a `BREAKING CHANGE:`/`BREAKING-CHANGE:` footer increments major, e.g. `v0.2.0` → `v1.0.0`.
 - All other changes increment patch, e.g. `v0.1.0` → `v0.1.1`.
 
+A release is cut only when [ADR-018](../../docs/adr/018-conditional-releases.md) is satisfied: application files (`backend/`, `frontend/`, `Dockerfile`, `.dockerignore`, `pyproject.toml`, `uv.lock`; not Markdown) changed since the latest release **and** a commit in that range is `feat`, `fix`, `perf`, `refactor`, `build`, `revert` or breaking. Otherwise the publish job succeeds with a "No release" summary, builds nothing and tags nothing; skipped commits count toward the next release. The first release is unconditional.
+
 Breaking changes take precedence over features; lower components reset. Use these markers in the final squash commit when squash-merging. The same rules apply before 1.0. Only stable `vMAJOR.MINOR.PATCH` tags participate; old `build-*` and prerelease tags are ignored. Package manifest versions do not control releases. An additional `sha-<full commit>` image tag retains source identity and lets retries reuse the build. Both image tags must resolve to the digest recorded in the Git tag. No mutable major/minor aliases are published.
 
 If a job fails after publishing the semantic image but before pushing its Git tag, rerun that commit before publishing another commit: conflicting version/digest assignments fail safely. Existing releases are verified on reruns without allocating another version.

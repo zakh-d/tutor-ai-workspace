@@ -171,3 +171,7 @@ Implemented [ADR-015](adr/015-api-workspace-actions-and-lesson-views.md) and [T1
 - `npm test --prefix frontend`: exit 0, 41 passed across 10 files. `npm run build --prefix frontend`: exit 0, including TypeScript checking. The picker regression covers keyboard focus, Enter behavior, Escape, pagination and selection persistence. No separate linter is configured.
 - `docker compose --env-file .env.example config --quiet`: exit 0. `sh infra/smoke.sh` and `uv run python infra/oauth-smoke.py`: exit 0 with loopback overrides against the changed app and isolated real PostgreSQL, MinIO and Keycloak. Compose reported the one-shot bucket initializer exit during startup. The bucket was present and application readiness and real storage tests passed. OAuth smoke verified tutor and MCP PKCE, audience and tutor-client boundaries, MCP initialization and tools, refresh and revocation.
 - `git diff --check` and changed Markdown relative-link validation: exit 0. Live Google changes, third-party MCP clients and physical mobile devices were outside the executed gates.
+
+## Conditional releases — 2026-12-15
+
+Implemented [ADR-018](adr/018-conditional-releases.md): main merges that change no image files or contain no releasable commit type no longer build or tag a release. `python -m unittest discover -s infra/release -p 'test_*.py' -v`: 26 tests passed. Not run: real GHCR publication, `docker compose config`, actionlint (workflow unchanged).
