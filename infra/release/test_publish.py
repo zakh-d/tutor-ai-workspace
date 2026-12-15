@@ -142,8 +142,9 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(git('rev-parse', 'v0.1.0^{commit}').stdout.strip(), sha)
             remote_tag = subprocess.run(('git', '--git-dir', str(remote), 'cat-file', '-p', 'v0.1.0'), check=True, text=True, capture_output=True).stdout
             self.assertIn(f'Image: ghcr.io/owner/app@{DIGEST}', remote_tag)
-            (work / 'source.txt').write_text('new feature')
-            git('add', 'source.txt')
+            (work / 'backend').mkdir()
+            (work / 'backend' / 'feature.py').write_text('new feature')
+            git('add', 'backend')
             git('commit', '-m', 'feat: add feature')
             new_sha = git('rev-parse', 'HEAD').stdout.strip()
             try:
@@ -168,6 +169,76 @@ class PublishTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'semantic release image is missing'):
                 release.publish(ENV)
         self.assertFalse(any(c[:2] == ('git', 'push') for c in calls))
+
+
+class ReleaseGateTests(unittest.TestCase):
+    def repo(self, directory):
+        work = Path(directory)
+        def git(*args):
+            return subprocess.run(('git', *args), cwd=work, check=True, text=True, capture_output=True).stdout.strip()
+        git('init')
+        git('config', 'user.name', 'Release test')
+        git('config', 'user.email', 'test@example.invalid')
+        return work, git
+
+    def commit(self, work, git, path, message):
+        target = work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.counter = getattr(self, 'counter', 0) + 1
+        target.write_text(f'{message} {self.counter}\n')
+        git('add', '-A')
+        git('commit', '-m', message)
+        return git('rev-parse', 'HEAD')
+
+    def decide(self, changes):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            work, git = self.repo(directory)
+            self.commit(work, git, 'backend/base.py', 'feat: base')
+            git('tag', '-a', 'v0.1.0', '-m', 'release')
+            sha = None
+            for path, message in changes:
+                sha = self.commit(work, git, path, message)
+            previous = Path.cwd()
+            try:
+                os.chdir(work)
+                return release.release_needed('v0.1.0', sha)
+            finally:
+                os.chdir(previous)
+
+    def test_first_release_always_ships(self):
+        self.assertEqual(release.release_needed(None, SHA), (True, 'first release'))
+
+    def test_docs_and_tooling_changes_do_not_release(self):
+        for path, message in [('docs/a.md', 'feat: docs'), ('.devcontainer/x.json', 'feat: tooling'), ('AGENTS.md', 'docs: rule'), ('backend/README.md', 'fix: note')]:
+            with self.subTest(path=path):
+                self.assertFalse(self.decide([(path, message)])[0])
+
+    def test_non_releasable_type_on_app_code_does_not_release(self):
+        for message in ['chore: tidy', 'docs: comment', 'test: more', 'ci: cache']:
+            with self.subTest(message=message):
+                self.assertFalse(self.decide([('backend/a.py', message)])[0])
+
+    def test_releasable_type_on_app_paths_releases(self):
+        for path, message in [('backend/a.py', 'fix: bug'), ('frontend/src/a.tsx', 'feat(ui): page'), ('uv.lock', 'build(deps): bump'), ('Dockerfile', 'refactor: image'), ('backend/a.py', 'chore!: drop')]:
+            with self.subTest(path=path, message=message):
+                self.assertTrue(self.decide([(path, message)])[0])
+
+    def test_skipped_commits_accumulate_into_next_release(self):
+        needed, _ = self.decide([('docs/a.md', 'docs: note'), ('backend/a.py', 'chore: tidy'), ('frontend/b.ts', 'fix: bug')])
+        self.assertTrue(needed)
+
+    def test_publish_skips_without_registry_access(self):
+        calls = []
+        def command(*args, **kwargs):
+            calls.append(args)
+            output = {('git', 'rev-parse', 'HEAD'): SHA, ('git', 'tag', '--list', 'v*'): 'v0.1.0', ('git', 'diff', '--name-only', 'v0.1.0', SHA): 'docs/a.md'}.get(args, 'b' * 40 if args[:2] == ('git', 'rev-parse') else '')
+            return subprocess.CompletedProcess(args, 0, output, '')
+        with patch.object(release, 'run', side_effect=command), patch.object(release, 'image_digest') as digest:
+            self.assertIsNone(release.publish(ENV))
+        digest.assert_not_called()
+        self.assertFalse(any(c[0] == 'docker' or c[:2] == ('git', 'push') or c[:3] == ('git', 'tag', '-a') for c in calls))
 
 
 class VersionTests(unittest.TestCase):

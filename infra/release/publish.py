@@ -41,14 +41,47 @@ def next_version(previous, messages):
     return f'v{major}.{minor}.{patch + 1}'
 
 
+# Paths copied into (or defining) the image; derived from the Dockerfile and .dockerignore.
+APP_PATHS = ('backend/', 'frontend/')
+APP_FILES = ('Dockerfile', '.dockerignore', 'pyproject.toml', 'uv.lock')
+RELEASABLE_TYPES = ('feat', 'fix', 'perf', 'refactor', 'build', 'revert')
+
+
+def semantic_tags():
+    return [tag for tag in run('git', 'tag', '--list', 'v*').stdout.splitlines() if VERSION.fullmatch(tag)]
+
+
+def latest_release(tags):
+    return max(tags, key=lambda tag: tuple(map(int, VERSION.fullmatch(tag).groups())), default=None)
+
+
+def app_changed(path):
+    return (path in APP_FILES or path.startswith(APP_PATHS)) and not path.endswith('.md')
+
+
+def release_needed(previous, sha):
+    """Return (needed, reason). The first release always ships."""
+    if previous is None:
+        return True, 'first release'
+    paths = run('git', 'diff', '--name-only', previous, sha).stdout.splitlines()
+    if not any(app_changed(path) for path in paths):
+        return False, f'no application files changed since {previous}'
+    messages = run('git', 'log', '--format=%B', f'{previous}..{sha}').stdout
+    types = '|'.join(RELEASABLE_TYPES)
+    breaking = re.search(r'(?m)^[a-zA-Z][\w-]*(?:\([^\r\n]*\))?!:', messages) or re.search(r'(?m)^BREAKING[ -]CHANGE:', messages)
+    if not breaking and not re.search(rf'(?m)^(?:{types})(?:\([^\r\n]*\))?:', messages):
+        return False, f'no releasable commit type ({", ".join(RELEASABLE_TYPES)}) since {previous}'
+    return True, 'application changes with a releasable commit type'
+
+
 def release_version(sha):
-    tags = [tag for tag in run('git', 'tag', '--list', 'v*').stdout.splitlines() if VERSION.fullmatch(tag)]
+    tags = semantic_tags()
     same_commit = [tag for tag in tags if run('git', 'rev-parse', f'{tag}^{{commit}}').stdout.strip() == sha]
     if len(same_commit) > 1:
         raise RuntimeError('Multiple semantic release tags point to this commit')
     if same_commit:
         return same_commit[0], True
-    previous = max(tags, key=lambda tag: tuple(map(int, VERSION.fullmatch(tag).groups())), default=None)
+    previous = latest_release(tags)
     if previous and run('git', 'merge-base', '--is-ancestor', previous, sha, check=False).returncode:
         raise RuntimeError('Latest semantic release is not an ancestor; refusing an out-of-order release')
     revision = f'{previous}..{sha}' if previous else sha
@@ -69,6 +102,15 @@ def publish(env=os.environ):
     reference = f'{image}:sha-{sha}'
     run('git', 'fetch', 'origin', '--tags')
     tag, existing = release_version(sha)
+    if not existing:
+        needed, reason = release_needed(latest_release(semantic_tags()), sha)
+        if not needed:
+            summary = f'No release for `{sha}`: {reason}.\n'
+            print(summary)
+            if env.get('GITHUB_STEP_SUMMARY'):
+                with open(env['GITHUB_STEP_SUMMARY'], 'a') as output:
+                    output.write(summary)
+            return None
     version_reference = f'{image}:{tag}'
     digest = image_digest(reference)
     if existing:
